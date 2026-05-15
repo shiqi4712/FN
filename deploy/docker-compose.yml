@@ -1,0 +1,111 @@
+version: "3.8"
+
+services:
+  db:
+    image: mysql:8.0
+    container_name: objection_db
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-root123456}
+      MYSQL_DATABASE: ${DB_NAME:-objection_system}
+      MYSQL_USER: ${DB_USER:-objection}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-objection123456}
+    volumes:
+      - db_data:/var/lib/mysql
+    # 生产环境不暴露MySQL端口到宿主机，仅内网访问
+    # ports:
+    #   - "3306:3306"
+    networks:
+      - objection_net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_ROOT_PASSWORD:-root123456}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  redis:
+    image: redis:7-alpine
+    container_name: objection_redis
+    restart: always
+    volumes:
+      - redis_data:/data
+    # 生产环境不暴露Redis端口到宿主机
+    # ports:
+    #   - "6379:6379"
+    networks:
+      - objection_net
+    command: redis-server --appendonly yes
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    image: objection-backend:latest
+    container_name: objection_backend
+    restart: always
+    environment:
+      - DATABASE_URL=mysql+pymysql://${DB_USER:-objection}:${DB_PASSWORD:-objection123456}@db:3306/${DB_NAME:-objection_system}?charset=utf8mb4
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=${SECRET_KEY:-changeme}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      - LLM_MODEL=${LLM_MODEL:-deepseek-chat}
+      - ADMIN_DEFAULT_USERNAME=${ADMIN_DEFAULT_USERNAME:-admin}
+      - ADMIN_DEFAULT_PASSWORD=${ADMIN_DEFAULT_PASSWORD:-admin123456}
+    volumes:
+      - backend_uploads:/app/uploads
+    # 生产环境不暴露后端端口，仅通过Nginx反向代理访问
+    # ports:
+    #   - "8000:8000"
+    expose:
+      - "8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - objection_net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "100m"
+        max-file: "3"
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    image: objection-frontend:latest
+    container_name: objection_frontend
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - objection_net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+volumes:
+  db_data:
+  redis_data:
+  backend_uploads:
+
+networks:
+  objection_net:
+    driver: bridge
